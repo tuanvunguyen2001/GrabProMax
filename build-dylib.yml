@@ -1,0 +1,188 @@
+name: grab-clone
+
+# 2 chế độ:
+#   · make_ipa = false  → chỉ build + verify dylib (dùng để test xem code có
+#                          compile được không, khỏi cần IPA)
+#   · make_ipa = true   → build dylib + đóng gói 1 IPA clone cài bằng TrollStore
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_interpose:
+        description: "Build tầng C (__interpose). Lần test đầu để FALSE"
+        type: boolean
+        default: false
+      make_ipa:
+        description: "Đóng gói luôn 1 IPA clone"
+        type: boolean
+        default: false
+      ipa_source:
+        description: "URL .ipa trực tiếp, hoặc tag Release trong repo này"
+        type: string
+        required: false
+        default: ""
+      bundle_id:
+        description: "Bundle id của bản clone"
+        type: string
+        required: false
+        default: "com.x7f2k.grab1"
+      display_name:
+        description: "Tên hiển thị"
+        type: string
+        required: false
+        default: "Grab 1"
+      team_id:
+        description: "Team ID gốc"
+        type: string
+        required: false
+        default: "C9YMA892DM"
+      ent_source:
+        description: "Entitlements: original (giữ bản gốc) | clone (template) | min"
+        type: choice
+        options:
+          - original
+          - clone
+          - min
+        default: original
+      isolate_app_id:
+        description: "Đổi application-identifier sang bundle clone (mất App Attest)"
+        type: boolean
+        default: false
+      keep_extensions:
+        description: "Giữ PlugIns/Watch (mặc định xoá)"
+        type: boolean
+        default: false
+      min_ios:
+        description: "Deployment target"
+        type: string
+        required: false
+        default: "15.0"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "entitlements/**"
+      - ".github/workflows/build-dylib.yml"
+
+permissions:
+  contents: read
+
+env:
+  DYLIB_NAME: libCoreAnalyticsExt.dylib
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos clang --version | head -3
+          bash --version | head -1
+
+      - name: Build dylib
+        env:
+          MIN_IOS: ${{ inputs.min_ios || '15.0' }}
+          WITH_INTERPOSE: ${{ inputs.build_interpose == true && '1' || '0' }}
+          TEAM_ID: ${{ inputs.team_id || 'C9YMA892DM' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.x7f2k.grab1' }}
+        run: bash scripts/build.sh
+
+      - name: Verify dylib
+        env:
+          WITH_INTERPOSE: ${{ inputs.build_interpose == true && '1' || '0' }}
+        run: bash scripts/verify.sh "out/${DYLIB_NAME}"
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrabFix-dylib
+          if-no-files-found: error
+          path: |
+            out/libCoreAnalyticsExt.dylib
+            out/clone.entitlements
+
+      - name: Install ldid + insert_dylib
+        if: ${{ inputs.make_ipa == true }}
+        run: |
+          set -euxo pipefail
+          brew install ldid
+          git clone --depth 1 https://github.com/tyilo/insert_dylib.git /tmp/insert_dylib_src
+          xcrun clang -O2 -o /tmp/insert_dylib /tmp/insert_dylib_src/insert_dylib/main.c
+          /tmp/insert_dylib 2>&1 | head -3 || true
+          ldid -v 2>&1 | head -2 || true
+
+      - name: Download IPA
+        if: ${{ inputs.make_ipa == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SRC: ${{ inputs.ipa_source }}
+        run: |
+          set -euo pipefail
+          [ -n "$SRC" ] || { echo "make_ipa=true nhưng ipa_source rỗng"; exit 1; }
+          mkdir -p work
+          case "$SRC" in
+            http://*|https://*)
+              curl -L --fail --retry 3 --retry-delay 5 -o in.ipa "$SRC"
+              ;;
+            *)
+              gh release download "$SRC" --pattern "*.ipa" --output in.ipa
+              ;;
+          esac
+          ls -lh in.ipa
+          unzip -q in.ipa -d work
+          ls work
+
+      - name: Identify app
+        if: ${{ inputs.make_ipa == true }}
+        run: |
+          set -euo pipefail
+          APP="$(find work/Payload -maxdepth 1 -name '*.app' | head -1)"
+          [ -n "$APP" ] || { echo "Payload không có .app"; exit 1; }
+          EXE="$(python3 -c 'import sys,plistlib;print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$APP/Info.plist")"
+          echo "APP=$APP"
+          echo "EXE=$EXE"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "EXE=$EXE" >> "$GITHUB_ENV"
+          ls -la "$APP/$EXE"
+
+      - name: Clone + inject + sign
+        if: ${{ inputs.make_ipa == true }}
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.x7f2k.grab1' }}
+          DISPLAY_NAME: ${{ inputs.display_name || 'Grab 1' }}
+          TEAM_ID: ${{ inputs.team_id || 'C9YMA892DM' }}
+          ENT_SOURCE: ${{ inputs.ent_source || 'original' }}
+          ISOLATE: ${{ inputs.isolate_app_id == true && '1' || '0' }}
+          KEEP_EXTS: ${{ inputs.keep_extensions == true && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ARGS=""
+          if [ "$KEEP_EXTS" = "1" ]; then ARGS="$ARGS --keep-extensions"; fi
+          if [ "$ISOLATE" = "1" ]; then ARGS="$ARGS --isolate-app-id"; fi
+          python3 scripts/prepare_clone.py \
+            --payload work/Payload \
+            --bundle-id "$BUNDLE_ID" \
+            --name "$DISPLAY_NAME" \
+            --team "$TEAM_ID" \
+            --dylib "out/${DYLIB_NAME}" \
+            --ent-source "$ENT_SOURCE" \
+            --insert-dylib /tmp/insert_dylib \
+            --ldid "$(which ldid)" \
+            --out "Grab-Clone.ipa" \
+            $ARGS
+
+      - name: Upload IPA
+        if: ${{ inputs.make_ipa == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-trollstore
+          if-no-files-found: error
+          path: Grab-Clone.ipa
