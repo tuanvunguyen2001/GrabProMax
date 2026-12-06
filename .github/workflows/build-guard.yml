@@ -1,0 +1,32 @@
+name: build-guard
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/CaeCrashGuard.m'
+      - '.github/workflows/build-guard.yml'
+
+jobs:
+  build-guard:
+    runs-on: macos-15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Compile libCaeGuard.dylib
+        run: |
+          xcrun -sdk iphoneos clang -dynamiclib -arch arm64 \
+            -miphoneos-version-min=15.0 -fobjc-arc \
+            -framework Foundation -Wl,-undefined,dynamic_lookup \
+            -install_name @executable_path/Frameworks/libCaeGuard.dylib \
+            -O2 -o libCaeGuard.dylib src/CaeCrashGuard.m
+
+          codesign -f -s - libCaeGuard.dylib
+          file libCaeGuard.dylib
+          otool -L libCaeGuard.dylib
+
+      - name: Upload CaeCrashGuard Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CaeCrashGuard-dylib
+          path: libCaeGuard.dylib
