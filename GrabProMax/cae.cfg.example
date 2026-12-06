@@ -1,0 +1,24 @@
+# Đổi tên thành cae.cfg rồi copy vào <App>/Documents/ (cạnh cae.log)
+# Đọc mỗi lần app khởi động. Dòng nào không cần thì để dấu # ở đầu.
+
+# 0 = chỉ ghi log, không hook gì (dùng lần đầu)
+# 1 = + hook ObjC (bundle id / IDFV / app attest)
+# 2 = + app group fallback
+# 3 = + tầng C (chỉ có tác dụng nếu build WITH_INTERPOSE=1)
+stage=0
+
+# IDFV cố định theo từng bản cài
+vid=1
+
+# báo bundle id gốc ra ngoài (mặc định tắt)
+spoofbid=0
+
+# app group trả nil -> tạo thư mục thật trong Documents
+groupfix=1
+
+# in call stack khi có ai đọc bundle id
+trace=0
+
+# --- chỉ dùng khi build kèm interpose ---
+#kcisolate=1
+#kcgroup=C9YMA892DM.com.x7f2k.grab1
